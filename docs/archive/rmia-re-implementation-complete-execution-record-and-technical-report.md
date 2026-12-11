@@ -1,3 +1,5 @@
+> **Note:** archived working draft; the authoritative report is `docs/rmia-re-implementation-execution-and-reproducibility-report.md`.
+
 # RMIA Re-Implementation: Complete Execution Record and Technical Report
 
 **Project**: P004 Paper Implementation Project, "AI and Cybersecurity", University of Luxembourg
