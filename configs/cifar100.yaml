@@ -1,0 +1,33 @@
+# CIFAR-100 RMIA configuration (documentation; the audit is driven by
+# scripts/attack_cifar10.sh flags, see the CIFAR-100 usage line there).
+# Values mirror the official attack_configs/cifar100/rmia_offline_1_ref_models.yaml
+# of privacytrustlab/ml_privacy_meter research/2024_rmia (commit d3273416).
+
+run:
+  random_seed: 12345
+  log_dir: exp/cifar100
+  out_dir: results/cifar100
+
+data:
+  data_dir: data/cifar
+  dataset: cifar100
+  dataset_size: 50000
+
+train:
+  num_models: 16        # 1 target + 15 reference models (paper: 256)
+  epochs: 100           # official setting for CIFAR-100
+  arch: wrn28-2
+  pkeep: 0.5            # each model trains on a random 50% of the dataset
+  augmentations: 18     # augmented queries per point (clean + 17)
+
+audit:
+  target_idx: all                 # paper protocol: average over 10 targets
+  num_ref_models: [1, 2, 4, 8]
+  signal: sm_taylor_softmax_relative   # official signal for CIFAR-100
+  temperature: 1.0       # NOTE: official CIFAR-100 temperature is 1.0, not 2.0
+  taylor_m: 0.6
+  taylor_n: 4
+  gamma: 2.0
+  offline_a: 0.6         # official CIFAR-100 value (earlier runs used 0.2)
+  proportiontocut: 0.2
+  nb_augmentation: 18

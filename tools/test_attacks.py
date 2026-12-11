@@ -135,6 +135,26 @@ def test_signals():
     print("PASS  signals (softmax / loss / conf-logit)")
 
 
+def test_sm_taylor_signal():
+    """SM-Taylor-Softmax signal: hand-computed reference, bounds, monotonicity."""
+    def T(u):
+        return 1.0 + u + u ** 2 / 2 + u ** 3 / 6   # taylor_n = 4
+    logits = np.array([[2.0, 0.0], [0.0, 3.0]])
+    labels = np.array([0, 1])
+    m, n = 0.6, 4
+    s = signals.sm_taylor_softmax_signal(logits, labels, 1.0, m, n)
+    row0 = T(2.0 - m) / (T(2.0) + T(0.0) - T(2.0) + T(2.0 - m))
+    row1 = T(3.0 - m) / (T(0.0) + T(3.0) - T(3.0) + T(3.0 - m))
+    assert np.allclose(s, [row0, row1]), (s, row0, row1)
+    assert np.all(s > 0.0) and np.all(s < 1.0)
+    # monotone in the true-class logit, in a positive-logit regime
+    lg = np.array([[1.0, 0.0], [2.0, 0.0], [4.0, 0.0]])
+    lb = np.zeros(3, dtype=int)
+    sm3 = signals.sm_taylor_softmax_signal(lg, lb, 2.0, 0.6, 4)
+    assert sm3[0] < sm3[1] < sm3[2], sm3
+    print("PASS  sm-taylor softmax signal (hand-computed + monotone)")
+
+
 def test_rmia_augmented_majority_voting():
     """Augmented RMIA: majority voting across noisy queries must beat a single query.
 
@@ -235,6 +255,7 @@ def test_lira_augmented():
 
 if __name__ == "__main__":
     test_signals()
+    test_sm_taylor_signal()
     test_select_in_out()
     test_roc_against_sklearn()
     test_tpr_at_fpr()

@@ -5,8 +5,9 @@ reports AUC and TPR@low-FPR and saves the ROC figure.
 
 Mirrors the flow of the official research/2024_rmia/main.py:
   1. load target + reference logits and keep matrices
-  2. compute signals (softmax w/ temperature 2 for RMIA, confidence logit
-     for LiRA, loss for Attack-P / Attack-R)
+  2. compute signals (RMIA signal selectable via --signal: plain
+     softmax or SM-Taylor-Softmax; confidence logit for LiRA, loss for
+     Attack-P / Attack-R)
   3. run each attack for a given reference budget
   4. report AUC / TPR@FPR and plot the TPR-FPR curves
 
@@ -71,7 +72,9 @@ def load_experiments(logdir: str, num_models: int, dataset_size: int = None,
 
 def run_all_attacks(logits, keeps, labels, target_idx: int, num_ref_models: int,
                     gamma: float = 2.0, offline_a: float = 0.2,
-                    temperature: float = 2.0, chunk_size: int = 2048,
+                    temperature: float = 2.0, signal: str = "softmax",
+                    taylor_m: float = 0.6, taylor_n: int = 4,
+                    chunk_size: int = 2048,
                     logits_aug=None, n_augs: int = 1):
     """Run every attack for a fixed reference budget.
 
@@ -90,9 +93,19 @@ def run_all_attacks(logits, keeps, labels, target_idx: int, num_ref_models: int,
     ref_logits = logits[ref_idx]
     ref_keep = keeps[ref_idx]
 
-    sm_target = signals.softmax_signal(target_logits, labels, temperature)
-    sm_ref = np.stack([signals.softmax_signal(ref_logits[r], labels, temperature)
-                       for r in range(len(ref_idx))])
+    if signal == "sm_taylor":
+        # SM-Taylor-Softmax (official sm_taylor_softmax_relative): the
+        # paper's signal for CIFAR-10, CIFAR-100 and CINIC-10.
+        sig = lambda z: signals.sm_taylor_softmax_signal(
+            z, labels, temperature, taylor_m, taylor_n)
+    elif signal == "softmax":
+        # plain temperature softmax (official softmax_relative): Purchase-100
+        sig = lambda z: signals.softmax_signal(z, labels, temperature)
+    else:
+        raise ValueError(f"unknown signal {signal!r} "
+                         "(use 'softmax' or 'sm_taylor')")
+    sm_target = sig(target_logits)
+    sm_ref = np.stack([sig(ref_logits[r]) for r in range(len(ref_idx))])
     conf_target = signals.conf_logit_signal(target_logits, labels)
     conf_ref = np.stack([signals.conf_logit_signal(ref_logits[r], labels)
                          for r in range(len(ref_idx))])
@@ -106,10 +119,10 @@ def run_all_attacks(logits, keeps, labels, target_idx: int, num_ref_models: int,
         tl_aug = logits_aug[target_idx, :n_augs]          # (Q, N, C)
         rl_aug = logits_aug[np.ix_(ref_idx, np.arange(n_augs))]  # (R, Q, N, C)
         sm_target_aug = np.stack(
-            [signals.softmax_signal(tl_aug[q], labels, temperature) for q in range(n_augs)],
+            [sig(tl_aug[q]) for q in range(n_augs)],
             axis=1)                                        # (N, Q)
         sm_ref_aug = np.stack(
-            [np.stack([signals.softmax_signal(rl_aug[r, q], labels, temperature)
+            [np.stack([sig(rl_aug[r, q])
                        for q in range(n_augs)], axis=1)
              for r in range(len(ref_idx))])                 # (R, N, Q)
         conf_target_aug = np.stack(
@@ -158,7 +171,8 @@ def _audit_target_worker(payload):
     per-(attack, k-ref) reports. Reloads the logits from disk (the OS page
     cache makes this cheap) instead of pickling multi-GB arrays to workers.
     Returns (t_pos, n_members, n_nonmembers, {key: report})."""
-    (logdir, exps, t_pos, k_list, gamma, offline_a, temperature, n_augs) = payload
+    (logdir, exps, t_pos, k_list, gamma, offline_a, temperature,
+     signal, taylor_m, taylor_n, n_augs) = payload
     logits, keeps, logits_aug = load_experiments(logdir, max(exps) + 1,
                                                  load_aug=n_augs > 1)
     logits, keeps = logits[exps], keeps[exps]
@@ -172,7 +186,9 @@ def _audit_target_worker(payload):
         k_eff = min(k, n_models - 1)
         scores = run_all_attacks(logits, keeps, labels, t_pos, k_eff,
                                 gamma=gamma, offline_a=offline_a,
-                                temperature=temperature, logits_aug=logits_aug,
+                                temperature=temperature, signal=signal,
+                                taylor_m=taylor_m, taylor_n=taylor_n,
+                                logits_aug=logits_aug,
                                 n_augs=n_augs)
         for name, s in scores.items():
             rep = evaluate.evaluate_attack(s, member,
@@ -191,6 +207,19 @@ def main():
     p.add_argument("--gamma", type=float, default=2.0)
     p.add_argument("--offline-a", type=float, default=0.2)
     p.add_argument("--temperature", type=float, default=2.0)
+    p.add_argument("--signal", default="softmax",
+                   choices=["softmax", "sm_taylor"],
+                   help="RMIA signal. 'softmax' = plain temperature softmax "
+                        "(official softmax_relative; Purchase-100). "
+                        "'sm_taylor' = SM-Taylor-Softmax (official "
+                        "sm_taylor_softmax_relative; CIFAR-10, CIFAR-100 and "
+                        "CINIC-10 in the paper)")
+    p.add_argument("--taylor-m", type=float, default=0.6,
+                   help="soft-margin parameter of SM-Taylor-Softmax "
+                        "(official taylor_m = 0.6)")
+    p.add_argument("--taylor-n", type=int, default=4,
+                   help="Taylor order of SM-Taylor-Softmax "
+                        "(official taylor_n = 4)")
     p.add_argument("--out", default="results/purchase100")
     p.add_argument("--num-models", type=int, default=None,
                    help="number of experiment folders to load (default: all)")
@@ -276,7 +305,8 @@ def main():
             del logits, keeps, logits_aug
             gc.collect()
             payloads = [(args.logdir, exps, t, list(args.num_ref_models), args.gamma,
-                         args.offline_a, args.temperature, args.num_augmentations)
+                         args.offline_a, args.temperature, args.signal,
+                         args.taylor_m, args.taylor_n, args.num_augmentations)
                         for t in target_list]
             with ProcessPoolExecutor(max_workers=n_workers) as pool:
                 futures = {pool.submit(_audit_target_worker, pl): pl[2] for pl in payloads}
@@ -302,6 +332,9 @@ def main():
                 scores = run_all_attacks(logits, keeps, labels, t_idx, k,
                                          gamma=args.gamma, offline_a=args.offline_a,
                                          temperature=args.temperature,
+                                         signal=args.signal,
+                                         taylor_m=args.taylor_m,
+                                         taylor_n=args.taylor_n,
                                          logits_aug=logits_aug,
                                          n_augs=args.num_augmentations)
                 for name, s in scores.items():
